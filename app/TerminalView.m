@@ -31,7 +31,9 @@ struct rowcol {
 }
 @end
 
-@interface TerminalView ()
+@interface TerminalView () {
+    CGFloat _panLastY;
+}
 
 @property (nonatomic) NSMutableArray<UIKeyCommand *> *keyCommands;
 @property ScrollbarView *scrollbarView;
@@ -63,6 +65,12 @@ struct rowcol {
     scrollbarView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     scrollbarView.bounces = NO;
     [self addSubview:scrollbarView];
+
+    // Pan gesture recognizer for forwarding scroll events when UIScrollView has no scrollable content
+    // (e.g. when a full-screen TUI like Claude Code or vim uses the alternate screen)
+    UIPanGestureRecognizer *panGR = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(_handleTUIScrollGesture:)];
+    panGR.delegate = self;
+    [scrollbarView addGestureRecognizer:panGR];
 
     UserPreferences *prefs = UserPreferences.shared;
     [prefs observe:@[@"capsLockMapping", @"optionMapping", @"backtickMapEscape", @"overrideControlSpace"]
@@ -269,6 +277,28 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
     [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.newScrollTop(%f)", scrollView.contentOffset.y] completionHandler:nil];
+}
+
+// Allow our pan GR and UIScrollView's built-in pan GR to fire simultaneously
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
+
+// Handles vertical swipe gestures when UIScrollView has no scrollable content (alternate screen TUI mode)
+- (void)_handleTUIScrollGesture:(UIPanGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        _panLastY = [gesture translationInView:self.scrollbarView].y;
+        return;
+    }
+    if (gesture.state != UIGestureRecognizerStateChanged) {
+        return;
+    }
+    CGFloat currentY = [gesture translationInView:self.scrollbarView].y;
+    CGFloat delta = currentY - _panLastY;
+    _panLastY = currentY;
+    if (delta != 0) {
+        [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.handleScrollDelta(%f)", -delta] completionHandler:nil];
+    }
 }
 
 - (void)setKeyboardAppearance:(UIKeyboardAppearance)keyboardAppearance {
